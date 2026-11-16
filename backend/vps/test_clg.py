@@ -206,7 +206,7 @@ class TestEstrazioneCodice(unittest.TestCase):
     CASI = [
         (PAYLOAD_ESEMPIO, "739184173203"),
         ("99PROI20250017229", ""),
-        ("https://crtilogo.com/?clg=123456789012", "123456789012"),
+        ("https://certllogo.com/?clg=123456789012", "123456789012"),
         ("1234567890123", ""),
         ("123.456.789.012", "123456789012"),
         ("123456789012", "123456789012"),
@@ -853,7 +853,7 @@ class TestVerdetti(unittest.TestCase):
         # Il QR del pezzo e' l'indirizzo della pagina (?clg=): non e' un
         # barcode contraffatto, nemmeno per un codice con il DataMatrix
         # registrato. Decide il codice nel QR, non quello inviato.
-        qr = "https://crtilogo.com/?clg=%s"
+        qr = "https://certllogo.com/?clg=%s"
         self.assertEqual(verify_server.verdict(self.C1, "h1", qr % self.C1), ("genuine", "scan", self.C1, 0))
         self.assertEqual(verify_server.verdict(self.C4, "h1", qr % self.C4), ("genuine", "scan", self.C4, 0))
         self.assertEqual(verify_server.verdict(self.C3, "h1", qr % self.C3), ("fake", "scan", self.C3, 0))
@@ -1037,14 +1037,14 @@ class TestServerHTTP(unittest.TestCase):
         # Il DataMatrix o il QR ?clg= di un codice caricato da txt/csv: vale
         # come il codice digitato, non e' un falso.
         for payload, fmt in (("ART-V1-M-ID1-123 456 789 012", "data_matrix"),
-                             ("https://crtilogo.com/?clg=123456789012", "qr_code")):
+                             ("https://certllogo.com/?clg=123456789012", "qr_code")):
             st, r = self.post({"code": "123456789012", "scan": {"payload": payload, "format": fmt}})
             self.assertEqual((st, r), (200, {"outcome": "genuine", "via": "scan"}), payload)
             self.assertEqual(self.ultimo_check()[:4], ("123456789012", "genuine", 1, 0))
 
     def test_scan_qr_della_pagina_con_barcode_registrato(self):
         st, r = self.post({"code": "739184173203",
-                           "scan": {"payload": "https://crtilogo.com/?clg=739184173203", "format": "qr_code"}})
+                           "scan": {"payload": "https://certllogo.com/?clg=739184173203", "format": "qr_code"}})
         self.assertEqual((st, r), (200, {"outcome": "genuine", "via": "scan"}))
         self.assertEqual(self.ultimo_check()[:4], ("739184173203", "genuine", 1, 0))
 
@@ -1180,7 +1180,7 @@ class TestOTP(unittest.TestCase):
         cls.ambiente = salva_ambiente()
         cls.mg = MailgunFinto()
         os.environ["MAILGUN_API_BASE"] = cls.mg.base
-        os.environ["MAILGUN_DOMAIN"] = "crtilogo.com"
+        os.environ["MAILGUN_DOMAIN"] = "certllogo.com"
         os.environ.pop("MAIL_FROM", None)
         cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), verify_server.Handler)
         cls.srv.daemon_threads = True
@@ -1243,11 +1243,11 @@ class TestOTP(unittest.TestCase):
         self.assertEqual((st, r), (200, {"ok": True, "ttl": 600, "retry_in": 30}))
         self.assertEqual(len(self.mg.richieste), 1)
         rq = self.mg.ultima
-        self.assertEqual(rq["path"], "/v3/crtilogo.com/messages")
+        self.assertEqual(rq["path"], "/v3/certllogo.com/messages")
         self.assertEqual(rq["auth"], "Basic " + base64.b64encode(b"api:" + self.CHIAVE.encode()).decode())
         self.assertTrue(rq["content_type"].startswith("application/x-www-form-urlencoded"))
         f = rq["form"]
-        self.assertEqual(f["from"], "Stone Island Autenticazione <verifica@crtilogo.com>")
+        self.assertEqual(f["from"], "Stone Island Autenticazione <verifica@certllogo.com>")
         self.assertEqual(f["to"], self.EMAIL)
         self.assertEqual(f["o:tracking"], "no")
         code = self.mg.codice()
@@ -1524,20 +1524,20 @@ class TestMailTest(unittest.TestCase):
         # Valori predefiniti quando il file non dice nulla.
         for n in VAR_MAIL:
             os.environ.pop(n, None)
-        self.assertEqual(clg_mail.config(), {"api_key": "", "domain": "crtilogo.com",
+        self.assertEqual(clg_mail.config(), {"api_key": "", "domain": "certllogo.com",
                                              "api_base": "https://api.mailgun.net/v3",
-                                             "mail_from": "Stone Island Autenticazione <verifica@crtilogo.com>"})
+                                             "mail_from": "Stone Island Autenticazione <verifica@certllogo.com>"})
         self.assertFalse(clg_mail.configurato())
 
     def test_mail_test_legge_il_file_e_invia(self):
         clg_mail.ENV_FILE = os.path.join(TMP, "mail-test.env")
         with open(clg_mail.ENV_FILE, "w", encoding="utf-8") as f:
-            f.write("MAILGUN_API_KEY=%s\nMAILGUN_DOMAIN=crtilogo.com\n" % self.CHIAVE)
+            f.write("MAILGUN_API_KEY=%s\nMAILGUN_DOMAIN=certllogo.com\n" % self.CHIAVE)
         out = self.mail_test("io@example.com")
         self.assertIn("inviata", out)
         self.assertNotIn(self.CHIAVE, out)
         rq = self.mg.ultima
-        self.assertEqual(rq["path"], "/v3/crtilogo.com/messages")
+        self.assertEqual(rq["path"], "/v3/certllogo.com/messages")
         self.assertEqual(rq["auth"], "Basic " + base64.b64encode(b"api:" + self.CHIAVE.encode()).decode())
         self.assertEqual(rq["form"]["to"], "io@example.com")
         self.assertEqual(rq["form"]["subject"], "Prova di invio dall'autenticatore")

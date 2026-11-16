@@ -280,25 +280,29 @@ dice se è arrivata da uno scan (`scanned`) e se il barcode coincideva
 Nel passaggio **Accedi** la pagina chiede un indirizzo email (facoltativo: si
 può saltare) e vi spedisce un **codice a 6 cifre** da ricopiare. Il codice
 vale 10 minuti, si può sbagliare 5 volte, e dopo 30 secondi se ne può chiedere
-un altro. Le email partono da `verifica@crtilogo.com` tramite **Mailgun**
-(regione US), senza tracciamento di aperture o clic.
+un altro. Le email partono dall'indirizzo `verifica@` del dominio di invio
+(`MAIL_FROM` nel file qui sotto) tramite **Mailgun** (regione US), senza
+tracciamento di aperture o clic.
 
 Non ha valore legale: è un passaggio di contatto, come nel servizio di
 riferimento. Il server non rilascia token. Finché la chiave Mailgun non è
 impostata la pagina dice "non siamo riusciti a inviare il codice" e lascia
 saltare il passaggio: il resto del sito funziona lo stesso.
 
-### Cosa c'è già (fatto dal cliente su Mailgun)
+### Il dominio di invio su Mailgun
 
-Il dominio `crtilogo.com` è **verificato** su Mailgun, regione US, con i
-record DNS che Mailgun richiede già inseriti nel pannello del dominio:
+Il dominio di invio va **verificato** su Mailgun (regione US) inserendo nel
+pannello DNS di quel dominio i record che Mailgun indica (Sending → Domains →
+DNS records). Il primo dominio verificato è stato `crtilogo.com`; per
+`certllogo.com` si rifà lo stesso (vedi "Cambiare dominio"):
 
 | Tipo | Nome | Serve a |
 |---|---|---|
-| TXT | `crtilogo.com` — SPF (`v=spf1 include:mailgun.org ~all`) | autorizzare Mailgun a spedire per il dominio |
-| TXT | `<selettore>._domainkey.crtilogo.com` — DKIM | firmare le email (senza, finiscono nello spam) |
+| TXT | `<dominio>` — SPF (`v=spf1 include:mailgun.org ~all`) | autorizzare Mailgun a spedire per il dominio |
+| TXT | `<selettore>._domainkey.<dominio>` — DKIM | firmare le email (senza, finiscono nello spam) |
+| TXT | `_dmarc.<dominio>` — DMARC (`v=DMARC1; p=none`) | dire ai destinatari cosa fare con le email non firmate |
 | MX | `mxa.mailgun.org`, `mxb.mailgun.org` | ricevere risposte e rimbalzi (facoltativo) |
-| CNAME | `email.crtilogo.com` → `mailgun.org` | tracciamento: qui è spento, il record può anche mancare |
+| CNAME | `email.<dominio>` → `mailgun.org` | tracciamento: qui è spento, il record può anche mancare |
 
 Il server **non** ha bisogno di record DNS propri per spedire: parla con l'API
 di Mailgun in HTTPS. Se il dominio di invio cambia, i record vanno rifatti dal
@@ -314,8 +318,8 @@ servizio (`EnvironmentFile` dell'unità) e `clgadmin mail-test`. Contiene:
 
 ```
 MAILGUN_API_KEY=                                        ← la chiave di invio del dominio
-MAILGUN_DOMAIN=crtilogo.com
-MAIL_FROM=Stone Island Autenticazione <verifica@crtilogo.com>
+MAILGUN_DOMAIN=certllogo.com
+MAIL_FROM=Stone Island Autenticazione <verifica@certllogo.com>
 ```
 
 più, commentati, i valori facoltativi (`MAILGUN_API_BASE` per la regione, e i
@@ -397,6 +401,47 @@ cambiamento si vede subito.
 > e poi `nginx -t && systemctl reload nginx`. Fanno eccezione le rotte
 > `/api/otp/*` dei codici via email: se mancano, un rilancio di `setup.sh` le
 > aggiunge da solo anche a una configurazione già passata da certbot.
+
+## Cambiare dominio
+
+Se il sito deve rispondere su un dominio nuovo (com'è successo passando da
+`crtilogo.com` a `certllogo.com`):
+
+1. Nel pannello DNS del **nuovo** dominio crea il record `A` che punta all'IP
+   del server, e aspetta che risponda: `dig +short nuovodominio.it` deve
+   stampare l'IP.
+2. Sul server rilancia l'installazione con il nuovo nome:
+
+   ```bash
+   bash setup.sh nuovodominio.it tua@email.it
+   ```
+
+   Lo script si accorge che nginx era configurato per un altro nome: rigenera
+   la configurazione per il nuovo, chiede il certificato e lascia il vecchio
+   dominio come **rinvio** al nuovo (con il suo certificato finché c'è), così
+   link e QR già in giro continuano a funzionare. Lista dei codici, registro
+   delle verifiche, password del pannello e chiave Mailgun non vengono toccati.
+   Se il certificato non arriva (DNS non ancora propagato) basta rilanciare lo
+   stesso comando più tardi.
+3. Le email continuano a partire dal dominio scritto in `MAILGUN_DOMAIN`,
+   finché quel dominio resta registrato con i suoi record DNS. Per spostarle
+   sul nuovo: aggiungilo su Mailgun (Sending → Domains → Add new domain,
+   regione US), inserisci i record DNS che ti dà nel pannello del nuovo
+   dominio (tabella sopra), aspetta che risulti verificato, poi:
+
+   ```bash
+   sed -i 's/^MAILGUN_DOMAIN=.*/MAILGUN_DOMAIN=nuovodominio.it/; s/^MAIL_FROM=.*/MAIL_FROM="Stone Island Autenticazione <verifica@nuovodominio.it>"/' /etc/autenticatore/mail.env
+   systemctl restart autenticatore-api
+   clgadmin mail-test tua@email.it
+   ```
+
+   Se `mail-test` risponde "stato 401", la chiave era una chiave di invio
+   legata al vecchio dominio: creane una per il nuovo e impostala come la
+   prima volta.
+4. Quando il vecchio dominio non serve più (nessuno ha più link o QR con quel
+   nome): `rm /etc/nginx/sites-enabled/autenticatore-rinvio-vecchiodominio.it
+   && nginx -t && systemctl reload nginx`, poi `certbot delete --cert-name
+   vecchiodominio.it`. A quel punto il dominio può anche scadere.
 
 ## I QR code dei prodotti
 

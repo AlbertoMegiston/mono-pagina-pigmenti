@@ -10,11 +10,11 @@ Configurazione da variabili d'ambiente. Sul server le mette systemd leggendo
 /etc/autenticatore/mail.env (EnvironmentFile dell'unita'); clgadmin, che non
 gira sotto systemd, legge lo stesso file con carica_env().
     MAILGUN_API_KEY    chiave API del dominio: mai nel repo, mai nei log
-    MAILGUN_DOMAIN     dominio verificato su Mailgun (default crtilogo.com)
+    MAILGUN_DOMAIN     dominio verificato su Mailgun (default certllogo.com)
     MAILGUN_API_BASE   default https://api.mailgun.net/v3 (regione US);
                        nei test punta a un server locale
     MAIL_FROM          mittente (default
-                       "Stone Island Autenticazione <verifica@crtilogo.com>")
+                       "Stone Island Autenticazione <verifica@certllogo.com>")
 """
 
 import base64
@@ -25,9 +25,9 @@ import urllib.parse
 import urllib.request
 
 ENV_FILE = "/etc/autenticatore/mail.env"
-DEFAULT_DOMAIN = "crtilogo.com"
+DEFAULT_DOMAIN = "certllogo.com"
 DEFAULT_API_BASE = "https://api.mailgun.net/v3"
-DEFAULT_FROM = "Stone Island Autenticazione <verifica@crtilogo.com>"
+DEFAULT_FROM = "Stone Island Autenticazione <verifica@certllogo.com>"
 # Mailgun risponde in meno di un secondo: oltre questo limite e' meglio dire
 # alla pagina "riprova" che tenere appesa la richiesta (e il thread).
 TIMEOUT = 8

@@ -3,7 +3,7 @@
 # Installazione completa dell'autenticatore su un server Debian pulito
 # (testato per Debian 12 e 13, accesso come root).
 #
-#   ./setup.sh crtilogo.com tua@email.it
+#   ./setup.sh certllogo.com tua@email.it
 #
 # Fa tutto: pacchetti, sito statico, servizio di verifica, file per la chiave
 # Mailgun (codici via email), nginx, firewall e certificato HTTPS. Si puo'
@@ -19,7 +19,7 @@ FIREWALL="${3:-firewall}"
 
 if [[ -z "$DOMINIO" || -z "$EMAIL" ]]; then
   echo "Uso: ./setup.sh <dominio> <email> [no-firewall]" >&2
-  echo "Es.: ./setup.sh crtilogo.com io@dominio.it" >&2
+  echo "Es.: ./setup.sh certllogo.com io@dominio.it" >&2
   exit 1
 fi
 if [[ $EUID -ne 0 ]]; then
@@ -134,10 +134,10 @@ else
 MAILGUN_API_KEY=
 
 # Dominio verificato su Mailgun (non per forza quello del sito).
-MAILGUN_DOMAIN=crtilogo.com
+MAILGUN_DOMAIN=certllogo.com
 
 # Mittente che il destinatario vede.
-MAIL_FROM="Stone Island Autenticazione <verifica@crtilogo.com>"
+MAIL_FROM="Stone Island Autenticazione <verifica@certllogo.com>"
 
 # Facoltativi (valori predefiniti). Regione EU: https://api.eu.mailgun.net/v3
 #MAILGUN_API_BASE=https://api.mailgun.net/v3
@@ -206,16 +206,68 @@ else
 fi
 
 echo "==> 5/8 nginx"
-CONF=/etc/nginx/sites-available/autenticatore
+NGINX_DIR="${NGINX_DIR:-/etc/nginx}"
+CONF=$NGINX_DIR/sites-available/autenticatore
+# Su una macchina senza IPv6 la riga "listen [::]" impedisce a nginx di
+# partire del tutto: se non c'e' un indirizzo v6 globale, la togliamo.
+HA_IPV6=si
+ip -6 addr show scope global 2>/dev/null | grep -q inet6 || HA_IPV6=no
+
+# Cambio di dominio: se il file di nginx esiste per un altro nome, lo si
+# rigenera per il nuovo (solo HTTP: il blocco 443 lo rimette certbot al
+# passo 7) e il vecchio nome resta in piedi come rinvio al nuovo, con il suo
+# certificato finche' c'e', cosi' link e QR gia' in giro continuano a
+# funzionare. Lista, registro, password del pannello e chiave Mailgun non
+# c'entrano con questo file e restano com'erano.
+cambio_dominio() {
+  local vecchio="$1" redir="$NGINX_DIR/sites-available/autenticatore-rinvio-$1"
+  local le="${LETSENCRYPT_DIR:-/etc/letsencrypt}"
+  cp -a "$CONF" "$CONF.prima-di-$DOMINIO"
+  rm -f "$CONF"
+  {
+    echo "# Vecchio dominio del sito ($vecchio): tutto rimanda a https://$DOMINIO."
+    echo "# Scritto da setup.sh al cambio di dominio. Quando il vecchio nome non serve"
+    echo "# piu': rm $NGINX_DIR/sites-enabled/autenticatore-rinvio-$vecchio && nginx -t && systemctl reload nginx"
+    echo "server {"
+    echo "    listen 80;"
+    echo "    listen [::]:80;"
+    echo "    server_name $vecchio;"
+    echo "    location /.well-known/acme-challenge/ { root /var/www/autenticatore; }"
+    echo "    location / { return 301 https://$DOMINIO\$request_uri; }"
+    echo "}"
+    if [[ -f "$le/live/$vecchio/fullchain.pem" ]]; then
+      echo "server {"
+      echo "    listen 443 ssl;"
+      echo "    listen [::]:443 ssl;"
+      echo "    server_name $vecchio;"
+      echo "    ssl_certificate $le/live/$vecchio/fullchain.pem;"
+      echo "    ssl_certificate_key $le/live/$vecchio/privkey.pem;"
+      if [[ -f "$le/options-ssl-nginx.conf" ]]; then echo "    include $le/options-ssl-nginx.conf;"; fi
+      if [[ -f "$le/ssl-dhparams.pem" ]]; then echo "    ssl_dhparam $le/ssl-dhparams.pem;"; fi
+      echo "    return 301 https://$DOMINIO\$request_uri;"
+      echo "}"
+    fi
+  } > "$redir"
+  if [[ "$HA_IPV6" != si ]]; then sed -i '/listen \[::\]/d' "$redir"; fi
+  ln -sf "$redir" "$NGINX_DIR/sites-enabled/autenticatore-rinvio-$vecchio"
+}
+CAMBIATO=""
+VECCHIO=""
+if [[ -f "$CONF" ]]; then
+  VECCHIO="$(sed -n 's/^[[:space:]]*server_name[[:space:]]\{1,\}\([^; ]\{1,\}\).*/\1/p' "$CONF" | head -n 1)"
+fi
+if [[ -n "$VECCHIO" && "$VECCHIO" != "$DOMINIO" && "$VECCHIO" != "__DOMAIN__" ]]; then
+  echo "    il sito era su $VECCHIO: passo a $DOMINIO ($VECCHIO rimandera' al nuovo)"
+  cambio_dominio "$VECCHIO"
+  CAMBIATO="$VECCHIO"
+fi
 # Una volta che certbot ha aggiunto il blocco HTTPS (listen 443), non
 # rigeneriamo il file: lo sovrascriveremmo riportando il sito a solo HTTP.
 if [[ -f "$CONF" ]] && grep -q "listen 443" "$CONF"; then
   echo "    configurazione con HTTPS gia' presente, lasciata com'e'"
 else
   sed "s/__DOMAIN__/$DOMINIO/g" "$QUI/nginx/autenticatore.conf.template" > "$CONF"
-  # Su una macchina senza IPv6 la riga "listen [::]" impedisce a nginx di
-  # partire del tutto: se non c'e' un indirizzo v6 globale, la togliamo.
-  if ! ip -6 addr show scope global 2>/dev/null | grep -q inet6; then
+  if [[ "$HA_IPV6" != si ]]; then
     sed -i '/listen \[::\]:80;/d' "$CONF"
     echo "    nessun IPv6 sulla macchina: rimosso il listen IPv6"
   fi
@@ -365,3 +417,12 @@ DataMatrix) e vedi le statistiche, senza riga di comando. In alternativa:
   clgadmin stato-lista
 
 FINE
+if [[ -n "$CAMBIATO" ]]; then
+  cat <<FINE2
+Cambio di dominio: https://$CAMBIATO ora rimanda a https://$DOMINIO (finche' il
+vecchio nome resta registrato e punta a questo server). Le email partono ancora
+dal dominio scritto in /etc/autenticatore/mail.env: per spostarle sul nuovo
+vedi "Cambiare dominio" nel README.
+
+FINE2
+fi

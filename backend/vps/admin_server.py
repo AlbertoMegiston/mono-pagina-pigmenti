@@ -413,7 +413,7 @@ PAGE = """<!doctype html>
 <body>
 <header>
   <h1>Pannello autenticatore</h1>
-  <p>Gestione della lista codici · crtilogo</p>
+  <p>Gestione della lista codici</p>
 </header>
 <main>
   <div class="cards" id="cards"></div>
