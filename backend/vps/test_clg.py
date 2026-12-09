@@ -41,6 +41,9 @@ TMP = tempfile.mkdtemp(prefix="clg-test-")
 DB = os.path.join(TMP, "clg.db")
 os.environ["CLG_DB"] = DB
 os.environ["CLG_SALT_FILE"] = os.path.join(TMP, "ip-salt")
+# La modalita' di sviluppo cambierebbe tutti gli esiti: la suite parte sempre
+# con il mock spento e lo accende solo dove serve (TestMockValidation).
+os.environ.pop("CLG_MOCK_VALIDATION", None)
 sys.path.insert(0, QUI)
 
 import admin_server  # noqa: E402
@@ -1148,6 +1151,128 @@ def porta_chiusa():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+class TestMockValidation(unittest.TestCase):
+    """MOCK_VALIDATION (solo sviluppo): il servizio vero su una porta libera,
+    con la lista codici vuota come in sviluppo, piu' un solo codice revocato
+    con il suo barcode registrato (senza mock sarebbe un falso). La richiesta
+    si legge come in produzione, ma l'esito e' sempre autentico."""
+
+    @classmethod
+    def setUpClass(cls):
+        db_nuovo()
+        with sqlite3.connect(DB) as cx:
+            cx.execute("INSERT INTO codes (code, status, created_at, payload, payload_norm) VALUES "
+                       "('739184173203','revoked',1,?,?)", (PAYLOAD_ESEMPIO, PAYLOAD_ESEMPIO))
+        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), verify_server.Handler)
+        cls.srv.daemon_threads = True
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.base = "http://127.0.0.1:%d" % cls.srv.server_address[1]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+
+    def setUp(self):
+        # Il flag si legge a ogni richiesta: basta cambiarlo sul modulo.
+        self.prima = verify_server.MOCK_VALIDATION
+        verify_server.MOCK_VALIDATION = True
+
+    def tearDown(self):
+        verify_server.MOCK_VALIDATION = self.prima
+
+    def post(self, corpo):
+        req = urllib.request.Request(self.base + "/api/verify", data=json.dumps(corpo).encode(),
+                                     headers={"Content-Type": "application/json",
+                                              "X-Forwarded-For": "10.0.0.9"}, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def health(self):
+        with urllib.request.urlopen(self.base + "/api/health", timeout=5) as r:
+            return json.loads(r.read())
+
+    def ultimo_check(self):
+        code, outcome, scanned, payload_ok, ctx = query(
+            "SELECT code, outcome, scanned, payload_ok, ctx FROM checks ORDER BY id DESC LIMIT 1")[0]
+        return code, outcome, scanned, payload_ok, json.loads(ctx) if ctx else None
+
+    def conta_check(self):
+        return query("SELECT COUNT(*) FROM checks")[0][0]
+
+    def test_codice_digitato_non_in_lista(self):
+        st, r = self.post({"code": "555666777888", "scan": None, "context": {"when": "x"}})
+        self.assertEqual((st, r), (200, {"outcome": "genuine", "via": "code"}))
+        self.assertEqual(self.ultimo_check(),
+                         ("555666777888", "genuine", 0, None, {"when": "x", "mock": True}))
+
+    def test_scan_non_in_lista(self):
+        st, r = self.post({"code": "555666777888",
+                           "scan": {"payload": "ART-V1-M-ID1-555 666 777 888", "format": "data_matrix"}})
+        self.assertEqual((st, r), (200, {"outcome": "genuine", "via": "scan"}))
+        # payload_ok None: nessun barcode e' stato confrontato.
+        self.assertEqual(self.ultimo_check(), ("555666777888", "genuine", 1, None, {"mock": True}))
+
+    def test_il_codice_si_estrae_dal_payload(self):
+        # Il parsing lato Python gira come in produzione: si decide sul codice
+        # dentro al payload, e quello mandato dalla pagina resta nel contesto.
+        st, r = self.post({"code": "111222333444",
+                           "scan": {"payload": "https://certllogo.com/?clg=555666777888", "format": "qr_code"}})
+        self.assertEqual((st, r), (200, {"outcome": "genuine", "via": "scan"}))
+        self.assertEqual(self.ultimo_check(),
+                         ("555666777888", "genuine", 1, None, {"code_sent": "111222333444", "mock": True}))
+
+    def test_anche_un_falso_risulta_autentico(self):
+        # Codice revocato e DataMatrix diverso da quello emesso: un falso in
+        # produzione, autentico col mock. Spegnendo il flag torna falso.
+        corpo = {"code": "739184173203", "scan": {"payload": "X-739 184 173 203", "format": "data_matrix"}}
+        self.assertEqual(self.post(corpo), (200, {"outcome": "genuine", "via": "scan"}))
+        verify_server.MOCK_VALIDATION = False
+        self.assertEqual(self.post(corpo), (200, {"outcome": "fake", "via": "scan"}))
+
+    def test_input_malformato_resta_invalid(self):
+        # La lettura non cambia: senza un codice a 12 cifre nessun esito, e
+        # niente nel registro.
+        prima = self.conta_check()
+        self.assertEqual(self.post({"code": "12345"}), (200, {"outcome": "invalid"}))
+        self.assertEqual(self.post({"code": None}), (200, {"outcome": "invalid"}))
+        self.assertEqual(self.post(["non", "un", "oggetto"]), (400, {"outcome": "invalid"}))
+        self.assertEqual(self.conta_check(), prima)
+
+    def test_health_lo_dichiara(self):
+        self.assertEqual(self.health(), {"ok": True, "mock_validation": True})
+        verify_server.MOCK_VALIDATION = False
+        self.assertEqual(self.health(), {"ok": True})
+
+    def test_marcatore_dalla_pagina_scartato(self):
+        # Senza mock un "mock" mandato dalla pagina non entra nel registro:
+        # il marcatore resta affidabile per ripulire le righe di prova.
+        verify_server.MOCK_VALIDATION = False
+        self.post({"code": "739184173203", "context": {"when": "x", "mock": True}})
+        self.assertEqual(self.ultimo_check()[4], {"when": "x"})
+
+    def test_variabile_ambiente(self):
+        for valore, atteso in ((None, False), ("", False), ("0", False), ("no", False),
+                               ("1", True), ("true", True), ("ON", True), (" yes ", True)):
+            env = dict(os.environ)
+            env.pop("CLG_MOCK_VALIDATION", None)
+            if valore is not None:
+                env["CLG_MOCK_VALIDATION"] = valore
+            out = subprocess.run(
+                [sys.executable, "-c", "import verify_server; print(verify_server.MOCK_VALIDATION)"],
+                cwd=QUI, env=env, capture_output=True, text=True, check=True).stdout
+            self.assertEqual(out.strip(), str(atteso), repr(valore))
+
+    def test_spenta_nel_file(self):
+        # Il flag non va mai committato acceso: in produzione ogni codice,
+        # anche contraffatto, risulterebbe autentico.
+        with open(os.path.join(QUI, "verify_server.py"), encoding="utf-8") as f:
+            self.assertRegex(f.read(), r"(?m)^MOCK_VALIDATION = False$")
 
 
 VAR_MAIL = ("MAILGUN_API_KEY", "MAILGUN_DOMAIN", "MAILGUN_API_BASE", "MAIL_FROM")

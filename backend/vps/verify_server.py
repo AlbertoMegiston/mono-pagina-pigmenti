@@ -61,6 +61,8 @@ Configurazione via variabili d'ambiente (vedi autenticatore-api.service):
     MAILGUN_API_KEY, MAILGUN_DOMAIN, MAILGUN_API_BASE, MAIL_FROM: vedi
     clg_mail.py; arrivano da /etc/autenticatore/mail.env. Senza chiave il
     servizio parte lo stesso e /api/otp/invia risponde not_configured.
+    CLG_MOCK_VALIDATION  1 = modalita' di sviluppo, ogni codice ben formato
+                    risulta autentico (vedi MOCK_VALIDATION). Mai in produzione.
 """
 
 import hashlib
@@ -100,6 +102,25 @@ OTP_MAX_ATTEMPTS = int(os.environ.get("OTP_MAX_ATTEMPTS", "5"))
 OTP_RESEND_AFTER = int(os.environ.get("OTP_RESEND_AFTER", "30"))
 OTP_MAX_PER_EMAIL_HOUR = int(os.environ.get("OTP_MAX_PER_EMAIL_HOUR", "5"))
 OTP_MAX_PER_IP_HOUR = int(os.environ.get("OTP_MAX_PER_IP_HOUR", "20"))
+
+# --- Modalita' di sviluppo --------------------------------------------------
+# MOCK_VALIDATION serve SOLO a rifinire la schermata di risultato finche' la
+# lista codici reale non c'e'. Con il flag attivo la richiesta di
+# /api/verify viene letta e controllata esattamente come in produzione
+# (corpo JSON, codice a 12 cifre, payload dello scan, estrazione del codice
+# dal payload, registro delle verifiche), ma l'esito NON viene deciso dalla
+# lista: ogni codice ben formato risulta "genuine". Un input malformato
+# resta "invalid", come sempre.
+#
+# Si accende mettendo qui True, oppure senza toccare il file con
+# CLG_MOCK_VALIDATION=1 nell'ambiente (vedi autenticatore-api.service).
+# MAI attiva in produzione: qualsiasi codice, anche contraffatto, verrebbe
+# dichiarato autentico. Quando e' attiva lo dicono il log all'avvio e
+# /api/health ("mock_validation": true); un test impedisce di committarla
+# accesa qui.
+MOCK_VALIDATION = False
+if os.environ.get("CLG_MOCK_VALIDATION", "").strip().lower() in ("1", "true", "yes", "on"):
+    MOCK_VALIDATION = True
 
 # re.ASCII ovunque si cercano cifre: in Python \d prende anche le cifre
 # arabe o a larghezza piena, in JavaScript (la pagina) solo 0-9. Senza, la
@@ -518,7 +539,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/api/health":
-            self.send_json({"ok": True})
+            # In produzione la risposta resta {"ok": true}, identica a prima.
+            body = {"ok": True}
+            if MOCK_VALIDATION:
+                body["mock_validation"] = True
+            self.send_json(body)
             return
         self.send_json({"error": "not found"}, 404)
 
@@ -644,14 +669,26 @@ class Handler(BaseHTTPRequestHandler):
                 payload = scan["payload"]
 
         ip_hash = hash_ip(self.client_ip())
-        try:
-            outcome, via, decided, payload_ok = verdict(code, ip_hash, payload)
-        except sqlite3.Error as e:
-            # Non inventiamo un esito: con un 503 la pagina mostra "Verifica
-            # non disponibile" e offre Riprova.
-            print("verifica fallita:", e, file=sys.stderr, flush=True)
-            self.send_json({"error": "unavailable"}, 503)
-            return
+        if MOCK_VALIDATION:
+            # Sviluppo (vedi MOCK_VALIDATION). Corpo, codice e payload qui
+            # sopra sono stati letti e controllati come in produzione; manca
+            # solo il confronto con la lista. L'esito e' inventato di
+            # proposito: sempre autentico, con il "via" vero, cosi' la pagina
+            # percorre lo stesso ramo di una risposta reale. Il codice si
+            # estrae dal payload come fa verdict, per esercitare lo stesso
+            # parsing; payload_ok resta None: nessun barcode e' stato confrontato.
+            via = "scan" if payload else "code"
+            outcome, payload_ok = "genuine", None
+            decided = (extract_code(payload) if payload else "") or code
+        else:
+            try:
+                outcome, via, decided, payload_ok = verdict(code, ip_hash, payload)
+            except sqlite3.Error as e:
+                # Non inventiamo un esito: con un 503 la pagina mostra "Verifica
+                # non disponibile" e offre Riprova.
+                print("verifica fallita:", e, file=sys.stderr, flush=True)
+                self.send_json({"error": "unavailable"}, 503)
+                return
 
         # Nello storico va il codice su cui si e' deciso (e' quello che conta
         # per il conteggio anti-clonazione); se la pagina ne aveva mandato un
@@ -660,6 +697,13 @@ class Handler(BaseHTTPRequestHandler):
         ctx = dict(ctx) if isinstance(ctx, dict) else None
         if decided != code:
             ctx = dict(ctx or {}, code_sent=code)
+        # Le verifiche fatte in modalita' di sviluppo restano riconoscibili nel
+        # registro, cosi' si possono togliere prima di andare in produzione. Il
+        # marcatore lo mette solo il server: uno mandato dalla pagina si scarta.
+        if MOCK_VALIDATION:
+            ctx = dict(ctx or {}, mock=True)
+        elif ctx is not None:
+            ctx.pop("mock", None)
         log_check(decided, outcome, ip_hash,
                   json.dumps(ctx)[:500] if ctx is not None else None,
                   1 if via == "scan" else 0, payload_ok)
@@ -671,6 +715,10 @@ def main():
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
     srv.daemon_threads = True
     print(f"autenticatore api in ascolto su {HOST}:{PORT}", flush=True)
+    if MOCK_VALIDATION:
+        log("ATTENZIONE: MOCK_VALIDATION attiva - la lista codici non viene "
+            "consultata e ogni codice ben formato risulta autentico. "
+            "Solo per lo sviluppo: mai in produzione.")
     if clg_mail is None:
         log("ATTENZIONE: clg_mail.py non trovato: i codici via email non partiranno")
     elif not clg_mail.configurato():
