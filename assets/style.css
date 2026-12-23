@@ -54,9 +54,13 @@
 .brand-tile img{max-width:100%;max-height:100%;width:auto;height:auto;object-fit:contain;display:block}
 .brand-tile--solid img{height:84px;width:84px;border-radius:16px}
 
-/* Network (BNI) */
+/* Network (BNI + EXP Shop) */
 .network{background:#eef1f4;padding:64px max(24px,calc((100% - 1140px) / 2));display:flex;align-items:center;gap:72px}
-.network img{flex:none;width:191px;height:164px;object-fit:contain;display:block}
+.network-logos{flex:none;display:flex;align-items:center;gap:36px}
+.network-logos a{display:block;padding-left:36px;border-left:1px solid rgba(29,29,31,.15)}
+.network-logos img{display:block;height:auto}
+.network .logo-bni{width:170px}
+.network .logo-exp{width:120px}
 .network-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:18px}
 .network h2{margin:0;font-size:36px;line-height:1.2;font-weight:800;letter-spacing:-.02em;text-wrap:balance}
 .network p{margin:0;font-size:16px;line-height:1.6;color:#2A2B2A;text-wrap:pretty}
@@ -108,6 +112,7 @@ details[open] .faq-chev{transform:rotate(45deg)}
 
 /* Responsive */
 @media (max-width:1000px){
+  .network{gap:40px}
   .services-grid{grid-template-columns:repeat(2,1fr)}
   .brands-grid{--cols:4}
   .reviews-grid{grid-template-columns:repeat(2,1fr)}
@@ -126,7 +131,10 @@ details[open] .faq-chev{transform:rotate(45deg)}
   .locations-grid{grid-template-columns:1fr}
   .reviews-grid{grid-template-columns:1fr}
   .network{flex-direction:column;align-items:flex-start;gap:24px;padding:56px 24px}
-  .network img{width:150px;height:auto}
+  .network-logos{gap:24px}
+  .network-logos a{padding-left:24px}
+  .network .logo-bni{width:140px}
+  .network .logo-exp{width:100px}
   .network-copy{flex:none;width:100%}
   .network h2{font-size:28px}
   .final-cta{padding-bottom:56px}
